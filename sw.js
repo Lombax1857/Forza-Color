@@ -10,12 +10,12 @@
    quietly updates in the background, so a redeploy lands on the next launch
    rather than blocking this one. */
 
-const VERSION = "paint-archive-2026-12-23.2";
+const VERSION = "paint-archive-2026-12-23.3";
 
 /* Scene files, maps and the chip library are asked for as name?v=ASSETS, with
    the same stamp as in index.html. A file under a stamp never changes, so one
    kept copy is final: it survives page updates and is not downloaded twice. */
-const ASSETS = "2026-12-23.2";
+const ASSETS = "2026-12-23.3";
 const ASSET_CACHE = "paint-archive-assets";
 
 const SHELL = [

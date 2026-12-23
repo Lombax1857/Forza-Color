@@ -455,7 +455,7 @@ dl.api dd{color:var(--gauge);padding-left:13px}
 
 <div id="shell">
   <header id="topbar">
-    <div id="wordmark"><b>Paint Archive</b><i>Forza · 2026-12-23.2</i></div>
+    <div id="wordmark"><b>Paint Archive</b><i>Forza · 2026-12-23.3</i></div>
     <input id="search" type="search" placeholder="Search make, model, colour, hex…" aria-label="Search cars">
     <span class="spacer"></span>
     <span id="count" class="eyebrow"></span>
@@ -1509,7 +1509,7 @@ function fitSG(px, W, H, nLobes = 40, nBroad = 14) {
 /* Scene files, maps and the chip library are asked for under this stamp, so a
    device never mixes a new page with files it kept from an old one. Change it
    here and in sw.js whenever one of those files changes. */
-const ASSETS = "2026-12-23.2";
+const ASSETS = "2026-12-23.3";
 const asset = f => f + "?v=" + ASSETS;
 
 /* Every scene at 1024x512, embedded. The external env-*.jpg files are sharper
@@ -12562,7 +12562,7 @@ addEventListener("appinstalled", () => {
   syncControls();
   renderAll();
   booted = true;
-  console.log("%cForza Paint Archive · build 2026-12-23.2","color:#F0A32C;font-weight:700",
+  console.log("%cForza Paint Archive · build 2026-12-23.3","color:#F0A32C;font-weight:700",
     "— window.paintArchive is live. Try paintArchive.loadRoster()");
 })();
 </script>
