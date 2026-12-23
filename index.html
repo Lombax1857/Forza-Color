@@ -455,7 +455,7 @@ dl.api dd{color:var(--gauge);padding-left:13px}
 
 <div id="shell">
   <header id="topbar">
-    <div id="wordmark"><b>Paint Archive</b><i>Forza · 2026-12-23.1</i></div>
+    <div id="wordmark"><b>Paint Archive</b><i>Forza · 2026-12-23.2</i></div>
     <input id="search" type="search" placeholder="Search make, model, colour, hex…" aria-label="Search cars">
     <span class="spacer"></span>
     <span id="count" class="eyebrow"></span>
@@ -823,6 +823,7 @@ attribute vec2 iColB;    // colour b, pad
 uniform vec2 uViewport;
 uniform float uSplatScale;
 uniform float uClear;    // camera to car, in metres; 0 leaves everything in place
+uniform float uBehind;   // 1 when sharp tiles are up: stand behind them all and show only through the gaps
 varying vec4 vCol;
 varying vec2 vQuad;
 
@@ -878,6 +879,7 @@ void main(){
   gl_Position = vec4(clip.xy / clip.w
                    + (corner.x * major + corner.y * minor) / uViewport * 2.0,
                      clip.z / clip.w, 1.0);
+  if(uBehind > 0.5) gl_Position.z = 0.99998;
   if(uClear <= 0.0 && iPosA.y < 0.15){ vec4 back = projectionMatrix * vec4(cam.xy, cam.z - 0.6, 1.0); gl_Position.z = back.z / back.w; }
 }`;
 
@@ -896,6 +898,92 @@ void main(){
   if(alpha < 0.004) discard;
   vec3 col = uBaked > 0.5 ? decodeEnv(vCol.rgb) * uEnvTint : vCol.rgb;
   gl_FragColor = vec4(outputTransform(col * uExposure), alpha);
+}`;
+
+/* ---- sharp backdrops ----
+   A splat holds one colour, so a scene made only of splats is as blurred as
+   its splats are big. Each 3D scene therefore brings one picture of itself,
+   8,192 points round, taken from the middle of the floor, and the distance of
+   every point in it. The scene's surfaces are cut into flat tiles that stand
+   where the surfaces stand, so near things still slide past far ones. A tile
+   shows its own part of the picture, and only where the picture's distance
+   agrees with where the tile is: that is what keeps outlines clean.
+   From the middle of the floor some things hide others. Whatever the orbiting
+   camera can see and that picture cannot was rendered as well, just those
+   patches, and sits on a sheet below the strip with tiles of its own. Only
+   wires thinner than a point of the picture are still ordinary splats. */
+const TILE_VERT = `
+precision highp float;
+attribute vec2 corner;
+attribute vec4 iTile;    // its middle, in turns round and turns down; distance; half its width in radians
+attribute vec3 iLean;    // how nearness changes across it and down it; how far the picture may stray from it
+attribute vec4 iBox;     // the part of it in use, in sixteenths
+attribute vec4 iSheet;   // from panorama points to picture points: across, down; which eye, 16 more for leaves and grass; panorama columns to a point
+uniform vec3 uEye[12];    // where each part of the picture was taken from; the first is the middle of the floor
+uniform vec4 uDeep;
+uniform float uClear;    // camera to car, in metres
+varying vec3 vAt;        // from that eye to here
+varying vec4 vFit;       // change of expected distance per column and per row; allowance; how solid
+varying vec4 vPic;       // iSheet's shift and span; the tile's middle in turns
+varying float vCut;      // where an outline runs between two points
+float farZ(float d){ return -projectionMatrix[2][2] + projectionMatrix[3][2] / d; }
+void main(){
+  float a = (iTile.x - 0.5) * 6.2831853, b = iTile.y * 3.14159265, sb = sin(b), h = iTile.w;
+  float leafy = step(15.5, iSheet.z); vec3 eye = uEye[int(iSheet.z - 16.0*leafy + 0.5)], r = vec3(sb*cos(a), cos(b), sb*sin(a)), e = vec3(-sin(a), 0.0, cos(a)), f = vec3(cos(b)*cos(a), -sb, cos(b)*sin(a));
+  float px = 6.2831853 * iSheet.w / uDeep.x / h;                         // one point of the picture, in half tiles
+  vec2 c = (mix(iBox.xz, iBox.yw + 1.0, corner) / 8.0 - 1.0 + (corner * 2.0 - 1.0) * px) * vec2(sb, 1.0);   // one more all round, so neighbours overlap
+  vec3 P = eye + (r + (e*c.x + f*c.y) * h) * iTile.z / max(1.0 + dot(iLean.xy, c), 0.02);
+  vec4 cam = viewMatrix * vec4(P, 1.0);
+  gl_Position = projectionMatrix * cam;
+  vec3 M = eye + r * iTile.z, n = normalize(r + (e*iLean.x + f*iLean.y) / h);
+  float upright = 0.5 * (1.0 - n.y*n.y);
+  float ground = (1.0 - smoothstep(0.10, 0.20, upright)) * (1.0 - smoothstep(0.0, 0.3, M.y - 0.25 - 0.06*max(0.0, length(M.xz) - 6.0)));
+  ground *= 1.0 - leafy;
+  /* The floor under the car is a picture of its own: real ground steps back behind it. */
+  float d = -cam.z; if(ground > 0.5 && M.y < 0.15) d += 0.6;
+  /* The camera's depth ends at 100 m and a skyline does not: past 40 m, share out what is left evenly per doubling. */
+  if(d > 0.2) gl_Position.z = (d < 40.0 ? farZ(d) : mix(farZ(40.0), 0.99995, min(log2(d / 40.0) / 5.0, 1.0))) * gl_Position.w;
+  vAt = P - eye; vPic = vec4(iSheet.xy * uDeep.x / 4096.0, iTile.x, iSheet.w);
+  /* A post between the camera and the car gets out of the way, as with the splats. */
+  float show = 1.0 - (1.0 - smoothstep(uClear - 3.3, uClear - 2.7, -(viewMatrix * vec4(M, 1.0)).z)) * (1.0 - ground) * max(max(leafy, smoothstep(0.30, 0.45, upright)), smoothstep(0.05, 0.15, M.y));
+  vec2 slope = iLean.xy * vec2(sb, 1.0) * px;
+  vFit = vec4(-slope * 1.442695 * uDeep.w / iTile.z, iLean.z * uDeep.w, show);
+  vCut = 0.5 + 0.45 * smoothstep(0.005, 0.025, length(slope));             // a surface seen edge-on must not spike past its end
+}`;
+const tileFrag = () => DOME_FRAG.slice(0, DOME_FRAG.lastIndexOf("void main()"))
+  .replace("varying vec3 vDir;", "varying vec3 vAt;\nvarying vec4 vFit, vPic;\nvarying float vCut;\nuniform float uEdge;")
+  .replace("varying vec3 vDomeW;", "") + `
+/* Does the picture show another surface w points from p? b and g: this surface's distance at p, and how that changes. */
+bool other(vec2 p, vec2 w, vec2 g, float b){
+  vec2 q = floor(p + w); return abs(farAt(q + 0.5) - b + uDeep.w * log2(max(1.0 - dot(g, q - p) / (1.442695 * uDeep.w), 0.05))) > 2.0 * vFit.z;
+}
+void main(){
+  float z = length(vAt); vec3 d = vAt / z;
+  /* Turns are counted from the tile's own middle, so the panorama's seam never shows. */
+  float turn = vPic.z + fract(atan(d.z, d.x) / 6.2831853 + 1.0 - vPic.z) - 0.5;
+  vec2 p = vec2(turn, 0.5 * acos(clamp(d.y, -1.0, 1.0)) / PI) * uDeep.x / vPic.w + vPic.xy - 0.5, f = fract(p), q = floor(p) + 0.5, g = vFit.xy * z, wx = dFdx(p), wy = dFdy(p);
+  /* Is this the surface the picture shows here, or something nearer or farther?
+     Hold the four points round it against where this tile would be at each. */
+  float b = log2(max(z, uDeep.z) / uDeep.z) * uDeep.w;
+  vec4 e = vec4(farAt(q), farAt(q + vec2(1.0, 0.0)), farAt(q + vec2(0.0, 1.0)), farAt(q + 1.0)) - b
+         - vec4(-g.x*f.x - g.y*f.y, g.x*(1.0 - f.x) - g.y*f.y, -g.x*f.x + g.y*(1.0 - f.y), g.x*(1.0 - f.x) + g.y*(1.0 - f.y));
+  vec4 m = step(abs(e), vec4(vFit.z));
+  float a = mix(mix(m.x, m.y, f.x), mix(m.z, m.w, f.x), f.y);
+  /* Outlines run halfway between the points; whatever lies behind one reaches a little further, under it. */
+  float t = dot(step(e, vec4(-vFit.z)), vec4(1.0)) > 0.5 ? 0.12 : vCut;
+  float o = clamp((a - t) / clamp(fwidth(a), 0.001, 2.0*min(t, 1.0 - t)) + 0.5, 0.0, 1.0) * vFit.w;
+  /* Right at an outline the picture's points hold a mix of both sides: read just inside it. */
+  vec2 s = vec2(mix(m.y - m.x, m.w - m.z, f.y), mix(m.z - m.x, m.w - m.y, f.x)); float l = length(s);
+  if(o < uEdge) discard;
+  /* From far off or at a slant, a pixel takes in many points at once. Where some of those belong to another surface, read just the one. */
+  float lx = length(wx), ly = length(wy);
+  if(max(lx, ly) > 0.6){
+    vec2 u = wx * clamp(0.5*lx + 1.5, 2.0, 16.0) / max(lx, 1e-4), v = wy * clamp(0.5*ly + 1.5, 2.0, 16.0) / max(ly, 1e-4);
+    if(a < 0.999 || other(p, u, g, b) || other(p, -u, g, b) || other(p, v, g, b) || other(p, -v, g, b)) wx = wy = vec2(0.0);
+  }
+  if(l > 0.01) p += s / l * clamp(0.5 - (a - 0.5) / l, 0.0, 1.3);
+  vec3 c = decodeEnv(texture2DGradEXT(uBack, (p + 0.5) / uDeep.xy, wx / uDeep.xy, wy / uDeep.xy).rgb) * uEnvTint;
+  gl_FragColor = vec4(outputTransform(c * uExposure), o);
 }`;
 
 /* ============================================================
@@ -1421,7 +1509,7 @@ function fitSG(px, W, H, nLobes = 40, nBroad = 14) {
 /* Scene files, maps and the chip library are asked for under this stamp, so a
    device never mixes a new page with files it kept from an old one. Change it
    here and in sw.js whenever one of those files changes. */
-const ASSETS = "2026-12-23.1";
+const ASSETS = "2026-12-23.2";
 const asset = f => f + "?v=" + ASSETS;
 
 /* Every scene at 1024x512, embedded. The external env-*.jpg files are sharper
@@ -1457,7 +1545,7 @@ const ENV_FALLBACK = {"fuji": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAA
    ------------------------------------------------------------ */
 const SG_ENVS = {
   fuji: {
-    label:"Fuji noon", map:"env-fuji.jpg", baked:{R:40, wet:0.03, smear:0.46, pud:0, touch:0.45, grain:0.6, fs:20, ss:9, sf:[0.792,0.705,0.532], fo:[0.0485,0.0542,0.064]}, si:9.855, irr:0.768, key:0.776,
+    label:"Fuji noon", map:"env-fuji.jpg", baked:{z:[1.5,7.8], sky:1, R:40, wet:0.03, smear:0.46, pud:0, touch:0.45, grain:0.6, fs:20, ss:9, sf:[0.792,0.705,0.532], fo:[0.0485,0.0542,0.064]}, si:9.855, irr:0.768, key:0.776,
     n:40,
     dir:[0.5107,-0.1143,-0.8521,0.5654,-0.1143,-0.8169,-0.6216,-0.7833,-0.0102,-0.4321,0.4569,0.7775,0.4539,-0.1143,-0.8837,0.3951,-0.1143,-0.9115,-0.6564,0.2111,0.7243,0.6196,-0.0817,-0.7807,0.1179,0.5957,0.7945,-0.8403,-0.5419,-0.0138,-0.874,-0.4858,0.0143,-0.0436,0.4569,0.8884,-0.9763,0.2111,-0.048,0.4895,0.3059,0.8166,-0.2288,0.3369,-0.9133,-0.4943,0.2746,-0.8248,-0.9327,0.2746,0.2336,-0.4393,0.2746,0.8553,0.3858,0.243,0.89,0.76,-0.0817,-0.6448,-0.7624,-0.647,0.0125,0.5269,0.5,0.6873,-0.9198,0.3571,-0.1627,0.8242,0.2143,-0.5243,-0.2288,0.3369,-0.9133,0.3712,0.9286,0,-0.4561,0.7857,0.4179,0.067,0.6429,-0.7631,0.4826,-0.1143,-0.8684,0.3625,-0.9286,-0.0797,-0.4597,-0.0714,-0.8852,0.4826,-0.1143,-0.8684,-0.5352,-0.7857,-0.3102,0.4826,-0.1143,-0.8684,-0.8634,-0.3571,0.3564,0.2292,-0.6429,0.7309,0.4826,-0.1143,-0.8684,0.3671,-0.5,-0.7844,0.9175,-0.2143,0.3351,-0.2589,0.0714,0.9632],
     lam:[1800,1800,500,140,1800,1800,1800,1800,140,1800,1800,140,140,1800,500,140,140,500,1800,1800,140,3,3,3,40,3,3,3,1800,3,3,1800,3,12,3,3,12,3,3,3],
@@ -1467,7 +1555,7 @@ const SG_ENVS = {
     stage:["#9fa6a3","#5e6260"]
   },
   golden: {
-    label:"Golden hour", map:"env-golden.jpg", baked:{R:40, wet:0.05, smear:0.46, pud:0, touch:0.45, grain:0.6, fs:20, ss:14, sf:[0.274,0.254,0.14], sm:1.045, fo:[0.045,0.0324,0.0246]}, si:9.782, irr:1.578, key:1.427,
+    label:"Golden hour", map:"env-golden.jpg", baked:{z:[1.5,8.4], sky:1, R:40, wet:0.05, smear:0.46, pud:0, touch:0.45, grain:0.6, fs:20, ss:14, sf:[0.274,0.254,0.14], sm:1.045, fo:[0.045,0.0324,0.0246]}, si:9.782, irr:1.578, key:1.427,
     n:40,
     dir:[0.9144,0.0817,-0.3964,0.9133,0.243,-0.3268,0.8349,0.1143,-0.5383,0.8751,-0.179,-0.4495,0.7851,0.2111,-0.5823,0.8684,0.1143,-0.4826,0.8981,0.1143,-0.4248,0.9354,0.1143,-0.3347,0.8166,0.3059,-0.4895,0.8751,0.179,-0.4495,0.9553,0.1143,-0.2728,0.92,0.1467,-0.3635,0.8215,-0.2111,-0.5297,0.6457,0.2746,-0.7125,0.8418,0.3977,-0.3649,0.5085,0.1467,-0.8484,0.9076,-0.1467,-0.3934,0.7979,0.1143,-0.5918,0.5269,0.5,0.6873,0.9039,0.4276,0.0148,0.3293,0.2111,-0.9203,-0.4495,0.179,-0.8751,0.9668,0.0817,-0.2422,-0.9198,0.3571,-0.1627,-0.0476,0.243,-0.9689,0.8242,0.2143,-0.5243,0.9859,0.0817,-0.1462,0.067,0.6429,-0.7631,-0.4561,0.7857,0.4179,0.9955,0.0817,0.0489,-0.2589,0.0714,0.9632,0.3712,0.9286,0,0.8684,0.1143,-0.4826,0.3625,-0.9286,-0.0797,-0.4597,-0.0714,-0.8852,0.9175,-0.2143,0.3351,-0.8634,-0.3571,0.3564,-0.5352,-0.7857,-0.3102,0.3671,-0.5,-0.7844,0.2292,-0.6429,0.7309],
     lam:[1800,140,1800,1800,140,1800,1800,1800,140,500,1800,1800,1800,140,40,140,1800,1800,3,40,500,40,1800,3,40,3,140,3,3,40,3,3,40,3,3,3,3,3,3,3],
@@ -1477,7 +1565,7 @@ const SG_ENVS = {
     stage:["#b4987e","#6a594a"]
   },
   overcast: {
-    label:"Overcast", map:"env-overcast.jpg", baked:{R:34, wet:0.1, smear:0.46, pud:0, touch:0.4, grain:0.55, fs:38, ss:9, sf:[0.154,0.151,0.145], fo:[0.07,0.0701,0.071]}, si:1.207, irr:1.036, key:1.078,
+    label:"Overcast", map:"env-overcast.jpg", baked:{z:[1.5,9.3], sky:1, R:34, wet:0.1, smear:0.46, pud:0, touch:0.4, grain:0.55, fs:38, ss:9, sf:[0.154,0.151,0.145], fo:[0.07,0.0701,0.071]}, si:1.207, irr:1.036, key:1.078,
     n:40,
     dir:[0.3712,0.9286,0,-0.4561,0.7857,0.4179,-0.301,0.179,0.9367,0.2391,0.179,0.9544,0.0483,0.179,0.9827,-0.9198,0.3571,-0.1627,0.7285,0.3675,-0.5782,0.5848,0.4276,-0.6893,-0.3913,0.179,0.9027,0.3616,0.179,0.915,0.482,0.4569,-0.7476,0.5269,0.5,0.6873,0.536,0.1467,0.8314,-0.4805,0.1467,0.8646,0.301,0.179,0.9367,0.1124,0.179,0.9774,0.9711,0.1143,0.2097,-0.9144,0.0817,0.3964,-0.1124,0.179,0.9774,0.4805,0.1467,0.8646,-0.5062,0.4569,-0.7314,0.067,0.6429,-0.7631,0.6149,0.1467,0.7748,0.9827,0.1143,-0.1458,-0.6221,0.2746,0.7332,-0.1076,0.3369,0.9354,0.7782,0.1143,0.6176,-0.7361,0.1143,0.6672,-0.7979,0.1143,0.5918,0.89,0.243,-0.3858,0.3625,-0.9286,-0.0797,0.8242,0.2143,-0.5243,0.8865,0.0817,0.4554,0.9175,-0.2143,0.3351,-0.2589,0.0714,0.9632,-0.8634,-0.3571,0.3564,0.2292,-0.6429,0.7309,-0.5352,-0.7857,-0.3102,-0.4597,-0.0714,-0.8852,0.3671,-0.5,-0.7844],
     lam:[3,3,1800,1800,1800,3,500,500,1800,1800,1800,3,1800,1800,1800,1800,40,140,1800,1800,140,3,1800,12,40,40,1800,1800,1800,40,3,3,40,3,3,3,3,3,3,3],
@@ -1487,7 +1575,7 @@ const SG_ENVS = {
     stage:["#a5a8a6","#616362"]
   },
   tokyo: {
-    label:"Tokyo night", map:"env-tokyo.jpg", baked:{R:11, wet:0.55, smear:0.46, pud:1, touch:0.55, grain:0.45, fs:34, ss:9, sf:[0,0,0]}, si:0.12, irr:2.141, key:1.749,
+    label:"Tokyo night", map:"env-tokyo.jpg", baked:{z:[1.5,7.6], sky:1, R:11, wet:0.55, smear:0.46, pud:1, touch:0.55, grain:0.45, fs:34, ss:9, sf:[0,0,0]}, si:0.12, irr:2.141, key:1.749,
     n:40,
     dir:[0.2967,0.243,-0.9235,0.0476,0.243,-0.9689,0.1423,0.243,-0.9595,0.0106,0.7625,0.6469,0.4943,0.2746,0.8248,-0.8692,0.2746,-0.4111,-0.2967,0.243,-0.9235,0.8511,0.4276,0.3045,0.968,0.179,-0.1761,0.968,0.179,0.1761,0.89,0.243,-0.3858,-0.729,0.179,-0.6607,-0.6607,0.179,-0.729,-0.4179,0.2111,-0.8836,0.8964,0.3059,0.3207,0.8684,0.1143,-0.4826,0.5058,0.179,-0.8439,0.9384,0.0817,0.3358,-0.9732,0.179,-0.1444,-0.4466,0.2111,0.8695,-0.5563,0.2111,0.8037,-0.7748,0.1467,-0.6149,0.0476,0.243,-0.9689,0.968,0.179,-0.1761,-0.9869,0.1143,0.1135,-0.2589,0.0714,0.9632,-0.4597,-0.0714,-0.8852,0.8964,0.3059,0.3207,0.8242,0.2143,-0.5243,-0.9198,0.3571,-0.1627,0.9175,-0.2143,0.3351,0.067,0.6429,-0.7631,-0.8634,-0.3571,0.3564,0.5269,0.5,0.6873,-0.4561,0.7857,0.4179,0.3671,-0.5,-0.7844,0.3712,0.9286,0,0.2292,-0.6429,0.7309,-0.5352,-0.7857,-0.3102,0.3625,-0.9286,-0.0797],
     lam:[1800,1800,1800,1800,1800,1800,500,1800,1800,500,1800,1800,500,500,1800,1800,1800,1800,500,500,500,500,40,40,40,3,3,40,3,3,3,3,3,3,3,3,3,3,3,3],
@@ -1497,7 +1585,7 @@ const SG_ENVS = {
     stage:["#6c5f71","#3f3843"]
   },
   studio: {
-    label:"Studio booth", map:"env-studio.jpg", baked:{R:11, wet:0.6, smear:0.2, pud:0, touch:0.7, grain:0.05, fs:28, ss:9, sf:[0,0,0]}, si:0.35, irr:1.000, key:0.896,
+    label:"Studio booth", map:"env-studio.jpg", baked:{z:[1.5,4.2], R:11, wet:0.6, smear:0.2, pud:0, touch:0.7, grain:0.05, fs:28, ss:9, sf:[0,0,0]}, si:0.35, irr:1.000, key:0.896,
     n:40,
     dir:[-0.4518,0.3675,-0.8129,-0.24,0.4858,-0.8405,-0.5848,0.4276,-0.6893,-0.4111,0.2746,-0.8692,0.2355,0.5141,0.8248,0.1811,0.5141,-0.8384,-0.289,0.5141,0.8076,-0.4246,0.4858,0.764,0.3994,0.4858,0.7775,-0.0429,0.4858,-0.873,0.6287,0.4276,-0.6496,0.6287,0.4276,0.6496,-0.4494,0.4858,-0.7497,0.5299,0.4569,0.7145,-0.8222,0.5691,0.0135,0.5299,0.4569,-0.7145,-0.562,0.4276,0.7081,-0.264,0.2746,-0.9246,-0.0778,0.3059,-0.9489,-0.6287,0.4276,-0.6496,0.3212,0.4858,-0.8129,-0.4671,0.2746,-0.8405,0.4246,0.4858,-0.764,-0.6287,0.4276,0.6496,-0.0701,0.5141,0.8549,0.3712,0.9286,0,-0.435,0.3059,-0.8469,-0.4561,0.7857,0.4179,-0.5352,-0.7857,-0.3102,0.3625,-0.9286,-0.0797,-0.9198,0.3571,-0.1627,0.2292,-0.6429,0.7309,0.067,0.6429,-0.7631,-0.4597,-0.0714,-0.8852,0.3671,-0.5,-0.7844,-0.8634,-0.3571,0.3564,0.5269,0.5,0.6873,-0.2589,0.0714,0.9632,0.8242,0.2143,-0.5243,0.9175,-0.2143,0.3351],
     lam:[500,140,1800,1800,500,500,500,500,500,140,1800,1800,500,500,140,500,500,140,140,1800,500,1800,500,1800,140,3,40,3,3,3,3,3,3,3,3,3,3,3,3,3],
@@ -1507,7 +1595,7 @@ const SG_ENVS = {
     stage:["#8a8a8c","#515152"]
   },
   forest: {
-    label:"Birch wood \u00b7 overcast", map:"env-forest.jpg", baked:{R:22, wet:0, smear:0.46, pud:0, touch:0.35, grain:0, fs:20, ss:9, sf:[0.177,0.163,0.132], sm:3.306, fo:[0.0379,0.0488,0.059]}, si:4.717, irr:1.986, key:1.663,
+    label:"Birch wood \u00b7 overcast", map:"env-forest.jpg", baked:{z:[1.5,8], sky:1, R:22, wet:0, smear:0.46, pud:0, touch:0.35, grain:0, fs:20, ss:9, sf:[0.177,0.163,0.132], sm:3.306, mist:[0.4997,0.525,0.5367,0.02083]}, si:4.717, irr:1.986, key:1.663,
     n:40,
     dir:[0.3994,0.5691,-0.7187,0.3712,0.9286,0,0.3385,0.6716,-0.6591,-0.6162,0.3977,-0.6798,-0.4561,0.7857,0.4179,-0.3022,0.5691,-0.7647,-0.6227,0.5419,-0.5644,0.7409,0.0164,-0.6715,0.9029,0.4276,0.0444,0.874,0.0164,-0.4857,0.8576,0.0164,0.514,0.179,0.0164,0.9837,0.7754,0.4276,-0.4647,0.9997,0.0164,-0.0164,0.6469,0.0164,0.7624,-0.3368,0.0164,0.9414,-0.9987,0.0164,0.0491,-0.4568,0.0164,-0.8894,-0.6216,0.0164,-0.7832,-0.9742,0.2111,-0.0799,-0.7624,0.0164,-0.6469,0.2429,0.0164,-0.9699,0.9614,0.0164,0.2746,0.8533,0.3977,-0.3372,0.067,0.6429,-0.7631,0.4568,0.0164,-0.8894,-0.9198,0.3571,-0.1627,-0.0491,0.0164,-0.9987,0.203,0.2746,-0.9399,-0.9933,0.0164,-0.1143,0.3625,-0.9286,-0.0797,0.8242,0.2143,-0.5243,0.5269,0.5,0.6873,0.2292,-0.6429,0.7309,-0.5352,-0.7857,-0.3102,-0.4597,-0.0714,-0.8852,-0.8634,-0.3571,0.3564,0.9175,-0.2143,0.3351,-0.2589,0.0714,0.9632,0.3671,-0.5,-0.7844],
     lam:[1800,3,500,500,3,500,140,500,40,140,140,40,500,40,40,40,140,140,140,140,140,140,140,40,3,140,3,40,140,140,3,3,3,3,3,3,3,3,3,3],
@@ -1517,7 +1605,7 @@ const SG_ENVS = {
     stage:["#7f6952","#4b3e30"]
   },
   bunker: {
-    label:"Concrete hall \u00b7 skylights", map:"env-bunker.jpg", baked:{R:12, wet:0.25, smear:0.3, pud:0, touch:0.55, grain:0.14, fs:36, ss:9, sf:[0.83,0.792,0.727], sm:1.57}, si:11.952, irr:1.000, key:0.943,
+    label:"Concrete hall \u00b7 skylights", map:"env-bunker.jpg", baked:{z:[1.5,4.6], sky:1, R:12, wet:0.25, smear:0.3, pud:0, touch:0.55, grain:0.14, fs:36, ss:9, sf:[0.83,0.792,0.727], sm:1.57}, si:11.952, irr:1.000, key:0.943,
     n:40,
     dir:[0.3769,0.8404,0.3894,-0.3964,-0.0817,-0.9144,0.8129,0.4858,0.3212,0.0163,-0.0817,-0.9965,0.1903,0.6217,0.7598,-0.0163,-0.0817,-0.9965,0.3964,-0.0817,-0.9144,-0.3663,-0.0817,-0.9269,-0.4229,0.1467,0.8942,0.4229,0.1467,0.8942,-0.3934,0.1467,0.9076,0.4456,0.5691,0.6911,0.8567,0.5141,0.0421,0.3663,-0.0817,-0.9269,0.7433,0.4276,0.5145,0.7433,0.4276,-0.5145,0.86,0.4858,-0.1565,-0.7912,0.4569,-0.4064,-0.7433,0.4276,-0.5145,0.3934,0.1467,0.9076,0.8544,0.4858,0.1845,0.8041,0.4569,-0.3803,-0.7433,0.4276,0.5145,0.3195,0.5957,0.7369,0.7912,0.4569,0.4064,0.7823,-0.0491,-0.6209,0.2292,-0.6429,0.7309,0.3712,0.9286,0,0.3625,-0.9286,-0.0797,-0.4561,0.7857,0.4179,0.3671,-0.5,-0.7844,-0.9198,0.3571,-0.1627,-0.5352,-0.7857,-0.3102,0.067,0.6429,-0.7631,-0.4597,-0.0714,-0.8852,-0.8634,-0.3571,0.3564,0.8242,0.2143,-0.5243,0.9175,-0.2143,0.3351,0.5269,0.5,0.6873,-0.2589,0.0714,0.9632],
     lam:[40,1800,1800,1800,1800,1800,1800,1800,1800,1800,1800,1800,500,1800,1800,1800,500,500,1800,1800,500,500,1800,500,500,1800,3,3,3,3,3,3,3,3,3,3,3,3,3,3],
@@ -8198,6 +8286,10 @@ const DOME_FRAG = `
 precision highp float;
 varying vec3 vDir;
 varying vec3 vDomeW;
+uniform sampler2D uBack, uFar;       // a 3D scene's own sharp picture, and the distance of every point in it
+uniform vec4 uDeep;                  // the distances: columns, rows, the nearest one, how they are stepped
+uniform vec2 uStrip;                 // the strip of a full panorama at the top of the picture: first row, rows
+uniform float uSharp;                // 0 none, 1 indoors, 2 with sky in it
 uniform vec3  uZen, uHor, uGnd, uSunCol, uSunDir;
 uniform float uSunInt, uNeon, uExposure, uCloud, uMtn, uBox;
 const int SG_MAX = 40;
@@ -8281,6 +8373,7 @@ vec2 equirectUV(vec3 d){
   float a = atan(d.z, d.x) / (2.0*PI) + 0.5, b = fract(a + 0.5) - 0.5;
   return vec2(fwidth(a) <= fwidth(b) + 1e-4 ? a : b, acos(clamp(d.y, -1.0, 1.0)) / PI);
 }
+float farAt(vec2 q){ return texture2D(uFar, vec2(fract(q.x / uDeep.x), q.y / uDeep.y)).r; }
 uniform float uEnc;
 vec3 decodeEnv(vec3 c){
   c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
@@ -8496,11 +8589,24 @@ void main(){
      parallaxes correctly by construction: near ground sweeps past quickly,
      far ground barely moves, which is the whole cue that a surface is a
      surface. The panorama still supplies its colour and its far field. */
+  /* The lower half of a 3D scene's sky picture holds bare ground. Laid flat on the floor plane, a gap between
+     two tiles shows the very spot of ground behind it. */
+  vec3 pd = rd;
+  if(uSharp > 0.5 && rd.y < 0.0 && cameraPosition.y > 0.05) pd = normalize(cameraPosition - rd * cameraPosition.y / min(rd.y, -1e-5) - vec3(0.0, 1.4, 0.0));
   /* One lookup for ground and sky: taken separately inside the branch, the GPU
      cannot tell the two samples are neighbours and draws a line between them. */
   vec3 pano = envSample(uHasMap > 0.5 && uProject > 0.5
          ? groundProject(cameraPosition, rd, uDomeR, uEyeH, uGroundY)
-         : rd, 0.0);                 // the sky is infinitely far away
+         : pd, 0.0);                 // the sky is infinitely far away
+  if(uSharp > 0.5){                   // the sharp picture, wherever it shows nothing but sky
+    vec2 su = equirectUV(rd); float s2 = fract(su.x + 0.5) - 0.5; if(fwidth(s2) < fwidth(su.x)) su.x = s2;      // no line where the panorama closes
+    vec2 sp = su * vec2(uDeep.x, 0.5*uDeep.x) - vec2(0.5, uStrip.x + 0.5), sf = fract(sp), sq = floor(sp) + 0.5; float sv = (sp.y + 0.5) / uStrip.y;
+    float inside = smoothstep(0.0, 0.04, sv) * smoothstep(1.0, 0.96, sv);
+    vec4 sk = step(0.99, vec4(farAt(sq), farAt(sq + vec2(1.0, 0.0)), farAt(sq + vec2(0.0, 1.0)), farAt(sq + 1.0)));
+    float so = smoothstep(0.55, 1.0, mix(mix(sk.x, sk.y, sf.x), mix(sk.z, sk.w, sf.x), sf.y));
+    /* Half a step of noise: the picture holds 256 steps, and the glow makes a bright sky's visible. */
+    if(uSharp > 1.5) pano = mix(pano, decodeEnv(texture2D(uBack, (sp + 0.5) / uDeep.xy).rgb + (gnHash(gl_FragCoord.xy) - 0.5) / 255.0) * uEnvTint, so * inside);
+  }
   if(uHasMap > 0.5 && uProject > 0.5 && rd.y < -1e-4){
     float t = (uGroundY - cameraPosition.y) / rd.y;
     if(t > 0.0){
@@ -8613,6 +8719,7 @@ function initGL(){
       uCloud:U.uCloud, uMtn:U.uMtn, uBox:U.uBox,
       uSGN:U.uSGN, uSGdir:U.uSGdir, uSGamp:U.uSGamp, uEnvTint:U.uEnvTint,
       uEnvMap:{value:null}, uEnc:{value:0}, uHasMap:{value:0},   // the sky alone when a 3D scene is up
+      uBack:{value:null}, uFar:{value:null}, uDeep:{value:new THREE.Vector4(8192, 1152, 1.5, 0.1)}, uStrip:{value:new THREE.Vector2(1312, 1152)}, uSharp:{value:0},
       uGroundY:U.uGroundY, uEyeH:U.uEyeH, uDomeR:U.uDomeR, uProject:{value:1}
     }
   });
@@ -8859,6 +8966,11 @@ function tick(){
     const sz = renderer.getSize(new THREE.Vector2());
     splatMesh.material.uniforms.uViewport.value.set(sz.x, sz.y);
     splatMesh.material.uniforms.uClear.value = splatData && splatData.baked ? camera.position.length() : 0;
+    if(tileMesh){
+      const U = tileMesh.material.uniforms, post = rtMain && !state.trueColour && !postBroken && state.quality !== "low";
+      U.uClear.value = camera.position.length();
+      U.uEdge.value = (post ? rtMain.isWebGLMultisampleRenderTarget : renderer.getContext().getContextAttributes().antialias) ? 0.03 : 0.5;    // no multisampling: a plain cut
+    }
   }
   renderMirror();
   if(rtMain && !state.trueColour && !postBroken && state.quality !== "low"){
@@ -9097,6 +9209,7 @@ function pushPaint(override){
   if(shadowMesh) shadowMesh.material.uniforms.uOpacity.value = state.trueColour ? 0.30 : 1;
   if(dome) dome.visible = !state.trueColour;
   if(splatMesh) splatMesh.visible = !state.trueColour;
+  if(tileMesh) tileMesh.visible = !state.trueColour;
   if(floorMesh) floorMesh.visible = !state.trueColour;
   syncGround();
 
@@ -11071,7 +11184,7 @@ function buildSplatMesh(d){
   const m = new THREE.ShaderMaterial({
     vertexShader: SPLAT_VERT, fragmentShader: splatFrag(), extensions:{derivatives:true},
     uniforms: Object.assign({}, domeMat.uniforms, {
-      uViewport:{value:new THREE.Vector2(1,1)}, uSplatScale:{value:1.0}, uClear:{value:0}, uBaked:{value:d.baked ? 1 : 0}, uEnc:{value:1}
+      uViewport:{value:new THREE.Vector2(1,1)}, uSplatScale:{value:1.0}, uClear:{value:0}, uBehind:{value:d.baked ? 1 : 0}, uBaked:{value:d.baked ? 1 : 0}, uEnc:{value:1}
     }),
     side:THREE.DoubleSide,        // the ellipse axes flip the quad's winding: single-sided culls every splat
     transparent:true, depthTest:true, depthWrite:false,
@@ -11098,6 +11211,40 @@ function buildSplatMesh(d){
   if(!d.baked && mat) mat.uniforms.uProject.value = 0;
   const si = $("sceneInfo");
   if(si) si.innerHTML = `3D scene · <b style="color:var(--chalk)">${n.toLocaleString()}</b> splats`;
+}
+
+/* The tiles never need sorting: they are solid, and the depth buffer does it. */
+let tileMesh = null;
+function buildTiles(t, back, far, info){
+  far.minFilter = far.magFilter = THREE.NearestFilter; far.generateMipmaps = false; far.wrapS = THREE.ClampToEdgeWrapping; far.anisotropy = 1; far.format = THREE.LuminanceFormat;
+  const D = domeMat.uniforms;
+  D.uBack.value = back; D.uFar.value = far; D.uSharp.value = info.sky ? 2 : 1;
+  D.uDeep.value.set(far.image.width, far.image.height, info.z[0], 250/255/info.z[1]);
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute("corner", new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,1], 2));
+  g.setIndex([0,1,2, 0,2,3]);
+  g.setAttribute("iTile", new THREE.InstancedBufferAttribute(t.at, 4));
+  g.setAttribute("iLean", new THREE.InstancedBufferAttribute(t.lean, 3));
+  g.setAttribute("iBox", new THREE.InstancedBufferAttribute(t.box, 4));
+  g.setAttribute("iSheet", new THREE.InstancedBufferAttribute(t.sheet, 4));
+  g.instanceCount = t.n;
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4);
+  tileMesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
+    vertexShader:TILE_VERT, fragmentShader:tileFrag(), extensions:{derivatives:true, shaderTextureLOD:true}, side:THREE.DoubleSide,
+    uniforms:Object.assign({}, D, {uClear:{value:0}, uEdge:{value:0.5}, uEnc:{value:1}, uEye:{value:t.eyes}}),
+    alphaToCoverage:true,             // smooth outlines without sorting
+    blending:THREE.CustomBlending, blendSrc:THREE.OneFactor, blendDst:THREE.ZeroFactor, blendSrcAlpha:THREE.ZeroFactor, blendDstAlpha:THREE.OneFactor
+  }));
+  tileMesh.frustumCulled = false;
+  tileMesh.renderOrder = -0.8;
+  scene.add(tileMesh);
+}
+function clearTiles(){
+  if(!tileMesh) return;
+  const D = domeMat.uniforms;
+  scene.remove(tileMesh); tileMesh.geometry.dispose(); tileMesh.material.dispose();
+  D.uBack.value.dispose(); D.uFar.value.dispose(); D.uBack.value = D.uFar.value = null; D.uSharp.value = 0;
+  tileMesh = null;
 }
 
 /* Pack the source arrays into the GPU buffers in the current draw order. */
@@ -11141,6 +11288,7 @@ function maybeSortSplats(){
 function clearSplats(){
   if(splatMesh){ scene.remove(splatMesh); splatMesh.geometry.dispose(); splatMesh.material.dispose(); }
   splatMesh = null; splatData = null; splatName = "";
+  clearTiles();
   if(floorMesh){ const g = floorMesh.userData; if(g.shade) g.shade.dispose(); if(g.near) g.near.dispose(); scene.remove(floorMesh); floorMesh.geometry.dispose(); floorMesh.material.map.dispose(); floorMesh.material.dispose(); floorMesh = null; }
   bakedSky = null;
   syncGround();
@@ -11155,6 +11303,50 @@ function clearSplats(){
    gaussian splats: large ones across plain surfaces, small ones where there is
    detail. The files hold position (half floats), two tangent vectors with a
    shared log scale, and colour in the panorama's own encoding. */
+function parseTiles(buf){
+  const b = new Uint8Array(buf), [main, a0, a1, a2, a3, blocks, extra, eyeN] = new Uint32Array(buf.slice(0, 32)), n = main + extra;
+  const ef = new Float32Array(buf.slice(32, 32 + eyeN*16)), eyes = [new THREE.Vector3(0, 1.4, 0)];
+  for(let i = 0; i < eyeN; i++) eyes.push(new THREE.Vector3(ef[i*4], ef[i*4+1], ef[i*4+2]));
+  while(eyes.length < 12) eyes.push(eyes[0]);
+  let o = 32 + eyeN*16;
+  const at = new Float32Array(n*4), lean = new Float32Array(n*3), box = new Uint8Array(n*4), sheet = new Float32Array(n*4), leaf = new Uint8Array(n);
+  const plane = k => (o += k, b.subarray(o - k, o)), word = k => { const lo = plane(k), hi = plane(k); return i => lo[i] | hi[i] << 8; };
+  /* distance, lean, allowance and box of k tiles, the first of them number f */
+  const shapes = (f, k) => {
+    const dist = word(k), across = word(k), down = word(k), stray = plane(k), bx = plane(k), by = plane(k);
+    for(let i = 0, D = 0, X = 0, Y = 0, j = f; i < k; i++, j++){
+      D = D + dist(i) & 65535; X = X + across(i) & 65535; Y = Y + down(i) & 65535;
+      at[j*4+2] = 0.5 * Math.pow(2, D * 13/65535);
+      lean[j*3] = (X << 16 >> 16) / 8192; lean[j*3+1] = (Y << 16 >> 16) / 8192; lean[j*3+2] = (stray[i] & 127) / 400; leaf[j] = stray[i] >> 7;
+      box[j*4] = bx[i] & 15; box[j*4+1] = bx[i] >> 4; box[j*4+2] = by[i] & 15; box[j*4+3] = by[i] >> 4;
+    }
+  };
+  /* the strip: tiles of 32, 16, 8 and 4 points, counted along its rows */
+  const s0 = plane(main), s1 = plane(main), s2 = plane(main);
+  [a0, a1, a2, a3].forEach((k, l) => {
+    const size = 32 >> l, cols = 4096 / size;
+    for(let j = [0, a0, a0 + a1, a0 + a1 + a2][l], e = j + k, c = 0; j < e; j++){
+      c += s0[j] | s1[j] << 8 | s2[j] << 16;
+      at[j*4] = (c % cols + 0.5) / cols; at[j*4+1] = (656 + ((c / cols | 0) + 0.5) * size) / 2048; at[j*4+3] = size / 4096 * Math.PI;
+      sheet[j*4+1] = -656; sheet[j*4+3] = 1;
+    }
+  });
+  shapes(0, main);
+  /* the sheet: blocks of 16 points with a border of 2, each from its own eye and place */
+  const who = plane(blocks), row = plane(blocks), col = word(blocks), cx = new Uint16Array(blocks);
+  for(let i = 0, c = 0; i < blocks; i++) cx[i] = c = c + col(i) & 65535;
+  const next = word(extra), part = plane(extra);
+  for(let i = 0, j = main, k = 0; i < extra; i++, j++){
+    k = k + next(i) & 65535;
+    const p = part[i], c = p > 4 ? 4 : p ? 2 : 1, size = 16 / c, q = p > 4 ? p - 5 : p ? p - 1 : 0, span = ef[who[k]*4+3];
+    const x = cx[k]*16, y = row[k]*16 + 656/span;                                       // where the block belongs, in its own points
+    at[j*4] = (x + (q % c + 0.5) * size) * span / 4096; at[j*4+1] = (y + ((q / c | 0) + 0.5) * size) * span / 2048; at[j*4+3] = size * span / 4096 * Math.PI;
+    sheet[j*4] = k % 204 * 20 + 2 - x; sheet[j*4+1] = 580 + (k / 204 | 0) * 20 + 2 - y; sheet[j*4+2] = who[k] + 1; sheet[j*4+3] = span;
+  }
+  shapes(main, extra);
+  for(let i = 0; i < n; i++) sheet[i*4+2] += 16 * leaf[i];
+  return {n, at, lean, box, sheet, eyes, end:o + 3 & ~3};
+}
 function parseBaked(buf, fs){
   const n = new Uint32Array(buf.slice(0, 4))[0];
   const h = new Uint16Array(buf.slice(4, 4 + n*6)), t = new Int8Array(buf, 4 + n*6, n*6);
@@ -11178,7 +11370,7 @@ const loadTex = src => new Promise((ok, no) => new THREE.TextureLoader().load(as
   tx.flipY = false; tx.wrapS = THREE.RepeatWrapping; tx.anisotropy = maxAniso; ok(tx);
 }, undefined, no));
 const FLOOR_FRAG = () => DOME_FRAG.slice(0, DOME_FRAG.lastIndexOf("void main()"))
-  .replace("varying vec3 vDir;", "uniform sampler2D map, uNear, uMir;\nuniform mat4 uMirM;\nuniform float uWet, uNearOn, uSmear, uPud; uniform vec3 uGlow;\nuniform float uFloor, uGrain;") + `
+  .replace("varying vec3 vDir;", "uniform sampler2D map, uNear, uMir;\nuniform mat4 uMirM;\nuniform float uWet, uNearOn, uSmear, uPud; uniform vec3 uGlow;\nuniform float uFloor, uGrain; uniform vec4 uMist;") + `
 
 uniform sampler2D uShade, uFoot;     // the path-traced shadow; the model's footprint (top, underside, open sky)
 uniform vec4 uFootR, uFootB;         // map placement; the model's own extent
@@ -11244,8 +11436,7 @@ float grit(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f);
 void main(){
   vec2 p = vDomeW.xz;
   float r = length(p);
-  /* Loses detail with distance, so it is as soft as the splats where it hands over to them. */
-  vec3 c = decodeEnv(texture2D(map, p / uFloor + 0.5, 3.4 * smoothstep(uFloor*0.20, uFloor*0.42, r)).rgb);
+  vec3 c = decodeEnv(texture2D(map, p / uFloor + 0.5).rgb);
   if(uNearOn > 0.5 && r < 4.9) c = mix(decodeEnv(texture2D(uNear, p / 10.0 + 0.5).rgb), c, smoothstep(3.4, 4.8, r));
   c += uGlow;                                   // the sky's faint shine on a rough road
   /* Stone and grit finer than the texture can hold; faded out before it aliases. */
@@ -11263,10 +11454,11 @@ void main(){
     vec3 m = reflect(v, vec3(0.0, 1.0, 0.0)), s = vec3(0.0);
     /* a rough floor smears reflections toward the viewer, not sideways */
     float j = gh(gl_FragCoord.xy);                // jittered, so the taps blend instead of repeating
+    float soft = log2(82.0 * max(uSmear, 0.02));  // as much blur as closes the space between two taps; asked for outright, or the jitter would choose it at random
     for(int i = 0; i < 14; i++){
       float o = (float(i) + 0.25 + 0.5*j) / 14.0;
       vec3 k = normalize(m + vec3(-v.z, 0.0, v.x) * (fract(j*7.0 + float(i)*0.382) - 0.5) * uSmear * 0.45 + vec3(0.0, (o - 0.3) * uSmear, 0.0));
-      vec3 e = decodeEnv(texture2D(uEnvMap, equirectUV(groundProject(vDomeW, k, uDomeR, uEyeH, uGroundY)), 2.0 + 8.7*uSmear).rgb);
+      vec3 e = decodeEnv(texture2DLodEXT(uEnvMap, equirectUV(groundProject(vDomeW, k, uDomeR, uEyeH, uGroundY)), soft).rgb);
       e = min(e, vec3(2.0));                     // one tap on a bare lamp must not turn into a white speck
       vec4 b = modelAlong(vDomeW, k, fract(j + float(i)*0.618), 0.3 + 2.6*uSmear);
       s += mix(e, b.rgb, b.a);
@@ -11285,6 +11477,7 @@ void main(){
     }
     c = c * keep + s * uWet;
   } else c *= keep;
+  c = mix(uMist.rgb, c, exp(-length(vec2(r, 1.4)) * uMist.w));          // the scene's own mist, as thick here as in its picture
   gl_FragColor = vec4(outputTransform(c * uEnvTint * uExposure), 1.0 - smoothstep(uFloor*0.38, uFloor*0.47, r));
 }`;
 /* Scene files travel as PNG pictures, because every host will serve one: a byte
@@ -11309,26 +11502,30 @@ async function loadBakedScene(envName, key, info){
   const token = ++sceneToken, si = $("sceneInfo");
   if(splatMesh && splatName !== envName) clearSplats();
   if(si) si.textContent = "Loading 3D scene…";
-  const small = matchMedia("(pointer: coarse)").matches || (navigator.deviceMemory || 8) < 4 || /swiftshader|llvmpipe|software/i.test(state.gpu || "");
+  /* The picture is 8192 points wide. A graphics chip that cannot hold it would get a shrunken copy, and the distances in it would be wrong. */
+  if(renderer.capabilities.maxTextureSize < 8192) throw new Error("picture too large for this graphics chip");
   const file = async () => {
-    const r = await fetch(asset(`scene-${key}${small && !state.fullScene ? "-lite" : ""}.png`));
+    const r = await fetch(asset(`tiles-${key}.png`));
     if(!r.ok) throw new Error("scene file " + r.status);
     return unpackPng(await r.arrayBuffer());
   };
-  const [buf, sky, floor, near, shade, sunMap] = await Promise.all([file(), loadTex(`sky-${key}.jpg`), loadTex(`floor-${key}.jpg`),
+  const [buf, back, far, sky, floor, near, shade, sunMap] = await Promise.all([file(), loadTex(`back-${key}.jpg`), loadTex(`depth-${key}.png`), loadTex(`sky-${key}.jpg`), loadTex(`floor-${key}.jpg`),
     info.ss ? loadTex(`near-${key}.jpg`) : null, info.ss ? loadTex(`shade-${key}.jpg`) : null, info.sm ? loadTex(`sun-${key}.jpg`) : null]);
   if(token !== sceneToken || state.env !== envName || !state.scene3D) return;
   clearSplats();
-  buildSplatMesh(parseBaked(buf, info.fs || 20));
+  const tiles = parseTiles(buf);
+  buildSplatMesh(parseBaked(buf.slice(tiles.end), info.fs || 20));
+  buildTiles(tiles, back, far, info);
+  if(si) si.innerHTML = `3D scene · <b style="color:var(--chalk)">${(tiles.n + splatData.n).toLocaleString()}</b> sharp splats`;
   splatName = envName; bakedSky = sky;
   domeMat.uniforms.uEnvMap.value = sky; domeMat.uniforms.uHasMap.value = 1;
   domeMat.uniforms.uProject.value = 0;            // the sky is infinitely far away: no ground projection
   mat.uniforms.uProject.value = 1; mat.uniforms.uDomeR.value = info.R;
   const G = mat.uniforms;
-  const fm = new THREE.ShaderMaterial({extensions:{derivatives:true}, vertexShader:DOME_VERT, fragmentShader:FLOOR_FRAG(), transparent:true, depthWrite:false,
+  const fm = new THREE.ShaderMaterial({extensions:{derivatives:true, shaderTextureLOD:true}, vertexShader:DOME_VERT, fragmentShader:FLOOR_FRAG(), transparent:true, depthWrite:false,
     blending:THREE.CustomBlending, blendSrc:THREE.SrcAlphaFactor, blendDst:THREE.OneMinusSrcAlphaFactor, blendSrcAlpha:THREE.ZeroFactor, blendDstAlpha:THREE.OneFactor,
     uniforms:Object.assign({}, domeMat.uniforms, {uShade:G.uShade, uFoot:G.uFoot, uFootR:G.uFootR, uFootB:G.uFootB, uFootH:G.uFootH, uTouch:G.uTouch, uSunMap:G.uSunMap, uSunMapOn:G.uSunMapOn, uShadeS:G.uShadeS, uShadeOn:G.uShadeOn, uContact:G.uContact, uSunFrac:G.uSunFrac,
-      uMir:{value:null}, uMirM:{value:new THREE.Matrix4()}, uNear:{value:near}, uNearOn:{value:near ? 1 : 0}, uSmear:{value:info.smear == null ? 0.46 : info.smear}, uPud:{value:info.pud || 0}, uGlow:{value:new THREE.Vector3(...(info.fo || [0,0,0]))}, map:{value:floor}, uWet:{value:info.wet || 0}, uFloor:{value:info.fs || 20}, uGrain:{value:info.grain || 0}, uEnvMap:mat.uniforms.uEnvMap})});
+      uMir:{value:null}, uMirM:{value:new THREE.Matrix4()}, uNear:{value:near}, uNearOn:{value:near ? 1 : 0}, uSmear:{value:info.smear == null ? 0.46 : info.smear}, uPud:{value:info.pud || 0}, uGlow:{value:new THREE.Vector3(...(info.fo || [0,0,0]))}, map:{value:floor}, uWet:{value:info.wet || 0}, uFloor:{value:info.fs || 20}, uGrain:{value:info.grain || 0}, uMist:{value:new THREE.Vector4(...(info.mist || [0,0,0,0]))}, uEnvMap:mat.uniforms.uEnvMap})});
   fm.map = floor;
   floorMesh = new THREE.Mesh(new THREE.CircleGeometry((info.fs || 20)*0.475, 72), fm);
   floorMesh.geometry.rotateX(-Math.PI/2);
@@ -11337,7 +11534,7 @@ async function loadBakedScene(envName, key, info){
   scene.add(floorMesh);
   pushPaint();
   const tag = $("splatTag");
-  if(tag) tag.textContent = `${envName} · ${splatData.n.toLocaleString()} splats`;
+  if(tag) tag.textContent = `${envName} · ${(tiles.n + splatData.n).toLocaleString()} splats`;
 }
 
 /* Build the selected environment as geometry. This is what makes an
@@ -12365,7 +12562,7 @@ addEventListener("appinstalled", () => {
   syncControls();
   renderAll();
   booted = true;
-  console.log("%cForza Paint Archive · build 2026-12-23.1","color:#F0A32C;font-weight:700",
+  console.log("%cForza Paint Archive · build 2026-12-23.2","color:#F0A32C;font-weight:700",
     "— window.paintArchive is live. Try paintArchive.loadRoster()");
 })();
 </script>

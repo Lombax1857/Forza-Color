@@ -1,4 +1,4 @@
-# Forza Paint Archive — build 2026-12-23.1
+# Forza Paint Archive — build 2026-12-23.2
 
 Installs on Android and desktop Chrome from the same URL.
 
@@ -39,9 +39,11 @@ A fine-grained token needs only **Gists: read and write**.
 - `chips.json` — the paint chip library behind Colour Lab → Paint chips.
   Read-only; your own archive is stored separately.
 - `env-*.jpg` — the panorama each environment lights and reflects from.
-- `scene-*.png`, `sky-*`, `floor-*`, `near-*`, `shade-*`, `sun-*` — the 3D
-  environments: the Gaussian splats, backdrop, ground and traced shadows.
-  Phones get the lighter `scene-*-lite.png`.
+- `back-*`, `depth-*`, `tiles-*` — the 3D environments: a sharp picture of each
+  scene, the distance of every point in it, and the flat splats that stand it up
+  in 3D.
+- `sky-*`, `floor-*`, `near-*`, `shade-*`, `sun-*` — each scene's sky, ground
+  and traced shadows.
 
 The page asks for these with a `?v=` stamp. After changing one, change
 `ASSETS` near the top of the script in `index.html` and in `sw.js`, or devices

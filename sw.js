@@ -10,12 +10,12 @@
    quietly updates in the background, so a redeploy lands on the next launch
    rather than blocking this one. */
 
-const VERSION = "paint-archive-2026-12-23.1";
+const VERSION = "paint-archive-2026-12-23.2";
 
 /* Scene files, maps and the chip library are asked for as name?v=ASSETS, with
    the same stamp as in index.html. A file under a stamp never changes, so one
    kept copy is final: it survives page updates and is not downloaded twice. */
-const ASSETS = "2026-12-23.1";
+const ASSETS = "2026-12-23.2";
 const ASSET_CACHE = "paint-archive-assets";
 
 const SHELL = [
@@ -29,7 +29,7 @@ const SHELL = [
   "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"
 ];
 /* Fetched up front so the app is whole offline: every environment's lighting,
-   and the chips. A 3D scene is 2 to 6 MB, so those are kept once looked at. */
+   and the chips. A 3D scene is 2 to 7 MB, so those are kept once looked at. */
 const KEEP = ["env-forest.jpg", "env-bunker.jpg", "env-fuji.jpg", "env-golden.jpg",
   "env-overcast.jpg", "env-tokyo.jpg", "env-studio.jpg", "chips.json"].map(f => "./" + f + "?v=" + ASSETS);
 
